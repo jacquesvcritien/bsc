@@ -267,14 +267,20 @@ type Parlia struct {
 
 	// The fields below are for testing only
 	fakeDiff bool // Skip difficulty verifications
+
+	// rpcOnly skips header/seal verification (disk-trusted archive RPC); Finalize/Prepare still run for state execution.
+	rpcOnly bool
 }
 
 // New creates a Parlia consensus engine.
+// If rpcOnly is true, VerifyHeader/VerifyHeaders/VerifySeal become no-ops so the node does not run consensus validation
+// (for local archive JSON-RPC); block processing still uses Finalize/Prepare for correct state.
 func New(
 	chainConfig *params.ChainConfig,
 	db ethdb.Database,
 	ethAPI *ethapi.BlockChainAPI,
 	genesisHash common.Hash,
+	rpcOnly bool,
 ) *Parlia {
 	// get parlia config
 	parliaConfig := chainConfig.Parlia
@@ -310,6 +316,7 @@ func New(
 		slashABI:                   sABI,
 		stakeHubABI:                stABI,
 		signer:                     types.LatestSigner(chainConfig),
+		rpcOnly:                    rpcOnly,
 	}
 
 	return c
@@ -348,6 +355,9 @@ func (p *Parlia) ConsensusAddress() common.Address {
 
 // VerifyHeader checks whether a header conforms to the consensus rules.
 func (p *Parlia) VerifyHeader(chain consensus.ChainHeaderReader, header *types.Header) error {
+	if p.rpcOnly {
+		return nil
+	}
 	return p.verifyHeader(chain, header, nil)
 }
 
@@ -357,6 +367,19 @@ func (p *Parlia) VerifyHeader(chain consensus.ChainHeaderReader, header *types.H
 func (p *Parlia) VerifyHeaders(chain consensus.ChainHeaderReader, headers []*types.Header) (chan<- struct{}, <-chan error) {
 	abort := make(chan struct{})
 	results := make(chan error, len(headers))
+
+	if p.rpcOnly {
+		gopool.Submit(func() {
+			for i := 0; i < len(headers); i++ {
+				select {
+				case <-abort:
+					return
+				case results <- nil:
+				}
+			}
+		})
+		return abort, results
+	}
 
 	gopool.Submit(func() {
 		for i, header := range headers {
@@ -927,6 +950,9 @@ func (p *Parlia) VerifyRequests(header *types.Header, Requests [][]byte) error {
 // VerifySeal implements consensus.Engine, checking whether the signature contained
 // in the header satisfies the consensus protocol requirements.
 func (p *Parlia) VerifySeal(chain consensus.ChainReader, header *types.Header) error {
+	if p.rpcOnly {
+		return nil
+	}
 	return p.verifySeal(chain, header, nil)
 }
 

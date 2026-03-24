@@ -157,11 +157,14 @@ type Ethereum struct {
 
 	votePool *vote.VotePool
 	stopCh   chan struct{}
+
+	rpcOnly bool // stack.Config().RpcOnly: DB + JSON-RPC only, no P2P/sync
 }
 
 // New creates a new Ethereum object (including the initialisation of the common Ethereum object),
 // whose lifecycle will be managed by the provided node.
 func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
+	rpcOnly := stack.Config().RpcOnly
 	// Ensure configuration values are compatible and sane
 	if !config.SyncMode.IsValid() {
 		return nil, fmt.Errorf("invalid sync mode %d", config.SyncMode)
@@ -305,6 +308,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		discmix:         enode.NewFairMix(discmixTimeout),
 		shutdownTracker: shutdowncheck.NewShutdownTracker(chainDb),
 		stopCh:          make(chan struct{}),
+		rpcOnly:         rpcOnly,
 	}
 
 	eth.APIBackend = &EthAPIBackend{stack.Config().ExtRPCEnabled(), stack.Config().AllowUnprotectedTxs, eth, nil}
@@ -312,7 +316,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		log.Info("Unprotected transactions allowed")
 	}
 	ethAPI := ethapi.NewBlockChainAPI(eth.APIBackend)
-	eth.engine, err = ethconfig.CreateConsensusEngine(chainConfig, chainDb, ethAPI, genesisHash)
+	eth.engine, err = ethconfig.CreateConsensusEngine(chainConfig, chainDb, ethAPI, genesisHash, rpcOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +482,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		DisablePeerTxBroadcast:    config.DisablePeerTxBroadcast,
 		PeerSet:                   newPeerSet(),
 		EnableQuickBlockFetching:  stack.Config().EnableQuickBlockFetching,
+		RpcOnly:                   rpcOnly,
 	}); err != nil {
 		return nil, err
 	}
@@ -489,35 +494,37 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	eth.miner.SetPrioAddresses(config.TxPool.Locals)
 
 	// Create voteManager instance
-	if posa, ok := eth.engine.(consensus.PoSA); ok {
-		// Create votePool instance
-		votePool := vote.NewVotePool(eth.blockchain, posa)
-		eth.votePool = votePool
-		if parlia, ok := eth.engine.(*parlia.Parlia); ok {
-			if !config.Miner.DisableVoteAttestation {
-				// if there is no VotePool in Parlia Engine, the miner can't get votes for assembling
-				parlia.VotePool = votePool
+	if !rpcOnly {
+		if posa, ok := eth.engine.(consensus.PoSA); ok {
+			// Create votePool instance
+			votePool := vote.NewVotePool(eth.blockchain, posa)
+			eth.votePool = votePool
+			if parlia, ok := eth.engine.(*parlia.Parlia); ok {
+				if !config.Miner.DisableVoteAttestation {
+					// if there is no VotePool in Parlia Engine, the miner can't get votes for assembling
+					parlia.VotePool = votePool
+				}
+			} else {
+				return nil, errors.New("Engine is not Parlia type")
 			}
-		} else {
-			return nil, errors.New("Engine is not Parlia type")
-		}
-		log.Info("Create votePool successfully")
-		eth.handler.votepool = votePool
-		if stack.Config().EnableMaliciousVoteMonitor {
-			eth.handler.maliciousVoteMonitor = monitor.NewMaliciousVoteMonitor()
-			log.Info("Create MaliciousVoteMonitor successfully")
-		}
+			log.Info("Create votePool successfully")
+			eth.handler.votepool = votePool
+			if stack.Config().EnableMaliciousVoteMonitor {
+				eth.handler.maliciousVoteMonitor = monitor.NewMaliciousVoteMonitor()
+				log.Info("Create MaliciousVoteMonitor successfully")
+			}
 
-		if config.Miner.VoteEnable {
-			conf := stack.Config()
-			blsPasswordPath := stack.ResolvePath(conf.BLSPasswordFile)
-			blsWalletPath := stack.ResolvePath(conf.BLSWalletDir)
-			voteJournalPath := stack.ResolvePath(conf.VoteJournalDir)
-			if _, err := vote.NewVoteManager(eth, eth.blockchain, votePool, voteJournalPath, blsPasswordPath, blsWalletPath, posa); err != nil {
-				log.Error("Failed to Initialize voteManager", "err", err)
-				return nil, err
+			if config.Miner.VoteEnable {
+				conf := stack.Config()
+				blsPasswordPath := stack.ResolvePath(conf.BLSPasswordFile)
+				blsWalletPath := stack.ResolvePath(conf.BLSWalletDir)
+				voteJournalPath := stack.ResolvePath(conf.VoteJournalDir)
+				if _, err := vote.NewVoteManager(eth, eth.blockchain, votePool, voteJournalPath, blsPasswordPath, blsWalletPath, posa); err != nil {
+					log.Error("Failed to Initialize voteManager", "err", err)
+					return nil, err
+				}
+				log.Info("Create voteManager successfully")
 			}
-			log.Info("Create voteManager successfully")
 		}
 	}
 	eth.APIBackend.gpo = gasprice.NewOracle(eth.APIBackend, config.GPO, config.Miner.GasPrice)
@@ -527,7 +534,9 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 
 	// Register the backend on the node
 	stack.RegisterAPIs(eth.APIs())
-	stack.RegisterProtocols(eth.Protocols())
+	if !rpcOnly {
+		stack.RegisterProtocols(eth.Protocols())
+	}
 	stack.RegisterLifecycle(eth)
 
 	// Successful startup; push a marker and check previous unclean shutdowns.
@@ -571,8 +580,10 @@ func (s *Ethereum) APIs() []rpc.API {
 	apis := ethapi.GetAPIs(s.APIBackend)
 
 	// Append any APIs exposed explicitly by the consensus engine
-	if p, ok := s.engine.(*parlia.Parlia); ok {
-		apis = append(apis, p.APIs(s.BlockChain())...)
+	if !s.rpcOnly {
+		if p, ok := s.engine.(*parlia.Parlia); ok {
+			apis = append(apis, p.APIs(s.BlockChain())...)
+		}
 	}
 
 	// Append all the local APIs and return
@@ -840,7 +851,12 @@ func (s *Ethereum) VotePool() *vote.VotePool           { return s.votePool }
 func (s *Ethereum) EventMux() *event.TypeMux           { return s.eventMux }
 func (s *Ethereum) Engine() consensus.Engine           { return s.engine }
 func (s *Ethereum) ChainDb() ethdb.Database            { return s.chainDb }
-func (s *Ethereum) IsListening() bool                  { return true } // Always listening
+func (s *Ethereum) IsListening() bool {
+	if s.rpcOnly {
+		return false
+	}
+	return true
+}
 func (s *Ethereum) Downloader() *downloader.Downloader { return s.handler.downloader }
 func (s *Ethereum) Synced() bool                       { return s.handler.synced.Load() }
 func (s *Ethereum) SetSynced()                         { s.handler.enableSyncedFeatures() }
@@ -865,6 +881,13 @@ func (s *Ethereum) Protocols() []p2p.Protocol {
 // Start implements node.Lifecycle, starting all internal goroutines needed by the
 // Ethereum protocol implementation.
 func (s *Ethereum) Start() error {
+	if s.rpcOnly {
+		s.shutdownTracker.Start()
+		s.handler.Start(s.p2pServer.MaxPeers, s.p2pServer.MaxPeersPerIP)
+		s.filterMaps.Start()
+		go s.updateFilterMapsHeads()
+		return nil
+	}
 	eth.StartENRFilter(s.blockchain, s.p2pServer)
 
 	if err := s.setupDiscovery(); err != nil {
@@ -1015,6 +1038,26 @@ func (s *Ethereum) setupDiscovery() error {
 func (s *Ethereum) Stop() error {
 	if s.miner.Mining() {
 		s.miner.TryWaitProposalDoneWhenStopping()
+	}
+	if s.rpcOnly {
+		s.handler.downloader.Terminate()
+		s.handler.blockFetcher.Stop()
+		s.handler.txFetcher.Stop()
+		s.discmix.Close()
+		s.handler.Stop()
+		ch := make(chan struct{})
+		s.closeFilterMaps <- ch
+		<-ch
+		s.filterMaps.Stop()
+		s.txPool.Close()
+		s.miner.Close()
+		s.blockchain.Stop()
+		s.engine.Close()
+		s.shutdownTracker.Stop()
+		s.chainDb.Close()
+		s.eventMux.Stop()
+		close(s.stopCh)
+		return nil
 	}
 	// Stop all the peer-related stuff first.
 	s.discmix.Close()

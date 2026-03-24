@@ -108,6 +108,12 @@ var (
 		Usage:    "Enable directly broadcast mined block to all peers",
 		Category: flags.EthCategory,
 	}
+	// RpcOnlyFlag runs the node with chain DB + JSON-RPC only (no devp2p, sync, ethstats, GraphQL, metrics HTTP).
+	RpcOnlyFlag = &cli.BoolFlag{
+		Name:     "rpc.only",
+		Usage:    "Serve JSON-RPC from local chain data only: disable P2P, sync, discovery, GraphQL, ethstats, and metrics server",
+		Category: flags.EthCategory,
+	}
 	DisableSnapProtocolFlag = &cli.BoolFlag{
 		Name:     "disablesnapprotocol",
 		Usage:    "Disable snap protocol",
@@ -1874,6 +1880,9 @@ func SetNodeConfig(ctx *cli.Context, cfg *node.Config) {
 	if ctx.IsSet(BLSPasswordFileFlag.Name) {
 		cfg.BLSPasswordFile = ctx.String(BLSPasswordFileFlag.Name)
 	}
+	if ctx.IsSet(RpcOnlyFlag.Name) {
+		cfg.RpcOnly = ctx.Bool(RpcOnlyFlag.Name)
+	}
 	if ctx.IsSet(DBEngineFlag.Name) {
 		dbEngine := ctx.String(DBEngineFlag.Name)
 		if dbEngine != "leveldb" && dbEngine != "pebble" {
@@ -2884,7 +2893,7 @@ func MakeChain(ctx *cli.Context, stack *node.Node, readonly bool) (*core.BlockCh
 	if err != nil {
 		Fatalf("%v", err)
 	}
-	engine, err := ethconfig.CreateConsensusEngine(config, chainDb, nil, genesisHash)
+	engine, err := ethconfig.CreateConsensusEngine(config, chainDb, nil, genesisHash, false)
 	if err != nil {
 		Fatalf("%v", err)
 	}

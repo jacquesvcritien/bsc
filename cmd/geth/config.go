@@ -331,16 +331,16 @@ func makeFullNode(ctx *cli.Context) (*node.Node, ethapi.Backend) {
 	// Configure log filter RPC API.
 	filterSystem := utils.RegisterFilterAPI(stack, backend, &cfg.Eth)
 
-	// Configure GraphQL if requested.
-	if ctx.IsSet(utils.GraphQLEnabledFlag.Name) {
+	// Configure GraphQL if requested (disabled in RPC-only mode).
+	if !cfg.Node.RpcOnly && ctx.IsSet(utils.GraphQLEnabledFlag.Name) {
 		utils.RegisterGraphQLService(stack, backend, filterSystem, &cfg.Node)
 	}
 	// Add the Ethereum Stats daemon if requested.
-	if cfg.Ethstats.URL != "" {
+	if !cfg.Node.RpcOnly && cfg.Ethstats.URL != "" {
 		utils.RegisterEthStatsService(stack, backend, cfg.Ethstats.URL)
 	}
 
-	if ctx.IsSet(utils.DeveloperFlag.Name) {
+	if !cfg.Node.RpcOnly && ctx.IsSet(utils.DeveloperFlag.Name) {
 		// Start dev mode.
 		simBeacon, err := catalyst.NewSimulatedBeacon(ctx.Uint64(utils.DeveloperPeriodFlag.Name), cfg.Eth.Miner.Etherbase, eth)
 		if err != nil {
@@ -361,17 +361,19 @@ func makeFullNode(ctx *cli.Context) (*node.Node, ethapi.Backend) {
 	if ctx.IsSet(utils.FakeBeaconPortFlag.Name) {
 		cfg.FakeBeacon.Port = ctx.Int(utils.FakeBeaconPortFlag.Name)
 	}
-	if cfg.FakeBeacon.Enable || ctx.IsSet(utils.FakeBeaconEnabledFlag.Name) {
+	if !cfg.Node.RpcOnly && (cfg.FakeBeacon.Enable || ctx.IsSet(utils.FakeBeaconEnabledFlag.Name)) {
 		go fakebeacon.NewService(&cfg.FakeBeacon, backend).Run()
 	}
 
-	git, _ := version.VCS()
-	utils.SetupMetrics(&cfg.Metrics,
-		utils.EnableBuildInfo(git.Commit, git.Date),
-		utils.EnableMinerInfo(ctx, &cfg.Eth.Miner),
-		utils.EnableNodeInfo(&cfg.Eth.TxPool, stack.Server().NodeInfo()),
-		utils.EnableNodeTrack(ctx, &cfg.Eth, stack),
-	)
+	if !cfg.Node.RpcOnly {
+		git, _ := version.VCS()
+		utils.SetupMetrics(&cfg.Metrics,
+			utils.EnableBuildInfo(git.Commit, git.Date),
+			utils.EnableMinerInfo(ctx, &cfg.Eth.Miner),
+			utils.EnableNodeInfo(&cfg.Eth.TxPool, stack.Server().NodeInfo()),
+			utils.EnableNodeTrack(ctx, &cfg.Eth, stack),
+		)
+	}
 	return stack, backend
 }
 

@@ -147,6 +147,7 @@ type handlerConfig struct {
 	EVNNodeIdsWhitelist       []enode.ID
 	ProxyedValidatorAddresses []common.Address
 	ProxyedNodeIds            []enode.ID
+	RpcOnly                   bool
 }
 
 type handler struct {
@@ -202,6 +203,8 @@ type handler struct {
 
 	handlerStartCh chan struct{}
 	handlerDoneCh  chan struct{}
+
+	rpcOnly bool
 }
 
 // newHandler returns a handler for all Ethereum chain management protocol.
@@ -236,6 +239,7 @@ func newHandler(config *handlerConfig) (*handler, error) {
 		handlerDoneCh:              make(chan struct{}),
 		handlerStartCh:             make(chan struct{}),
 		stopCh:                     make(chan struct{}),
+		rpcOnly:                    config.RpcOnly,
 	}
 	for _, nodeID := range config.EVNNodeIdsWhitelist {
 		h.evnNodeIdsWhitelistMap[nodeID] = struct{}{}
@@ -727,6 +731,12 @@ func (h *handler) unregisterPeer(id string) {
 }
 
 func (h *handler) Start(maxPeers int, maxPeersPerIP int) {
+	if h.rpcOnly {
+		h.maxPeers = maxPeers
+		h.maxPeersPerIP = maxPeersPerIP
+		h.enableSyncedFeatures()
+		return
+	}
 	h.maxPeers = maxPeers
 	h.maxPeersPerIP = maxPeersPerIP
 	// broadcast and announce transactions (only new ones, not resurrected ones)
@@ -791,6 +801,12 @@ func (h *handler) startMaliciousVoteMonitor() {
 }
 
 func (h *handler) Stop() {
+	if h.rpcOnly {
+		close(h.quitSync)
+		close(h.stopCh)
+		h.peers.close()
+		return
+	}
 	h.txsSub.Unsubscribe() // quits txBroadcastLoop
 	h.blockRange.stop()
 	h.reannoTxsSub.Unsubscribe()  // quits txReannounceLoop

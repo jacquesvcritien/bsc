@@ -158,7 +158,7 @@ func TestGetFinalizedHeaderUsesParentSnapshotForFastFinalityQuorum(t *testing.T)
 		RecentForkHashes: make(map[uint64]string),
 	}
 
-	engine := New(cfg, nil, nil, genesis.Hash())
+	engine := New(cfg, nil, nil, genesis.Hash(), false)
 	engine.recentSnaps.Add(targetParent.Hash(), parentSnap)
 	engine.recentSnaps.Add(target.Hash(), headerSnap)
 	engine.VotePool = &fixedVotePool{n: 2}
