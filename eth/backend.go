@@ -180,7 +180,14 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		config.Miner.GasPrice = new(big.Int).Set(ethconfig.Defaults.Miner.GasPrice)
 	}
 
-	chainDb, err := stack.OpenAndMergeDatabase(ChainData, ChainDBNamespace, false, config)
+	if rpcOnly {
+		// Share datadir with a running full node: no tx/blob journal writes, no local tracker disk I/O.
+		config.TxPool.Journal = ""
+		config.TxPool.NoLocals = true
+		config.BlobPool.Datadir = ""
+	}
+
+	chainDb, err := stack.OpenAndMergeDatabase(ChainData, ChainDBNamespace, rpcOnly, config)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +313,12 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		etherbase:       config.Miner.Etherbase,
 		p2pServer:       stack.Server(),
 		discmix:         enode.NewFairMix(discmixTimeout),
-		shutdownTracker: shutdowncheck.NewShutdownTracker(chainDb),
+		shutdownTracker: func() *shutdowncheck.ShutdownTracker {
+			if rpcOnly {
+				return shutdowncheck.NewShutdownTracker(nil)
+			}
+			return shutdowncheck.NewShutdownTracker(chainDb)
+		}(),
 		stopCh:          make(chan struct{}),
 		rpcOnly:         rpcOnly,
 	}
@@ -336,7 +348,9 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			if bcVersion != nil { // only print warning on upgrade, not on init
 				log.Warn("Upgrade blockchain database version", "from", dbVer, "to", core.BlockChainVersion)
 			}
-			rawdb.WriteDatabaseVersion(chainDb, core.BlockChainVersion)
+			if !rpcOnly {
+				rawdb.WriteDatabaseVersion(chainDb, core.BlockChainVersion)
+			}
 		}
 	}
 
@@ -382,6 +396,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 			// - DATADIR/triedb/verkle.journal
 			TrieJournalDirectory: stack.ResolvePath("triedb"),
 			StateSizeTracking:    config.EnableStateSizeTracking,
+			ReadOnlyMode:         rpcOnly,
 		}
 	)
 	if config.DisableTxIndexer {
@@ -418,7 +433,7 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 
 	fmConfig := filtermaps.Config{
 		History:            config.LogHistory,
-		Disabled:           config.LogNoHistory,
+		Disabled:           config.LogNoHistory || rpcOnly,
 		CheckpointFileName: checkpointFile,
 		HashScheme:         config.StateScheme == rawdb.HashScheme,
 	}

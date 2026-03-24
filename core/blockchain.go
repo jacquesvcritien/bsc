@@ -222,6 +222,10 @@ type BlockChainConfig struct {
 	Overrides  *ChainOverrides // Optional chain config overrides
 	VmConfig   vm.Config       // Config options for the EVM Interpreter
 
+	// ReadOnlyMode indicates the chain is opened for read-only access (e.g. RPC-only alongside
+	// another writer). Stop() will not persist trie/snapshot state to disk.
+	ReadOnlyMode bool
+
 	// TxLookupLimit specifies the maximum number of blocks from head for which
 	// transaction hashes will be indexed.
 	//
@@ -1572,6 +1576,20 @@ func (bc *BlockChain) stopWithoutSaving() {
 // it will abort them using the procInterrupt.
 func (bc *BlockChain) Stop() {
 	bc.stopWithoutSaving()
+
+	if bc.cfg.ReadOnlyMode {
+		if bc.snaps != nil {
+			bc.snaps.Release()
+		}
+		if bc.logger != nil && bc.logger.OnClose != nil {
+			bc.logger.OnClose()
+		}
+		if err := bc.triedb.Close(); err != nil {
+			log.Error("Failed to close trie database", "err", err)
+		}
+		log.Info("Blockchain stopped", "mode", "read-only")
+		return
+	}
 
 	// Ensure that the entirety of the state snapshot is journaled to disk.
 	var snapBase common.Hash

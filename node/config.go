@@ -69,6 +69,8 @@ type Config struct {
 
 	// RpcOnly disables the devp2p server and all Ethereum P2P/sync/discovery services.
 	// The node only opens the chain database and serves JSON-RPC (HTTP/WS/IPC as configured).
+	// It also skips the instance-directory flock and opens chain/state DB read-only so another
+	// full node can use the same datadir at the same time (start the full node first).
 	RpcOnly bool `toml:",omitempty"`
 
 	// KeyStoreDir is the file system folder that contains private keys. The directory can

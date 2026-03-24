@@ -46,6 +46,9 @@ func NewShutdownTracker(db ethdb.Database) *ShutdownTracker {
 // - Push a new startup marker to the db
 // - Report previous unclean shutdowns
 func (t *ShutdownTracker) MarkStartup() {
+	if t.db == nil {
+		return
+	}
 	if uncleanShutdowns, discards, err := rawdb.PushUncleanShutdownMarker(t.db); err != nil {
 		log.Error("Could not update unclean-shutdown-marker list", "error", err)
 	} else {
@@ -62,6 +65,9 @@ func (t *ShutdownTracker) MarkStartup() {
 
 // Start runs an event loop that updates the current marker's timestamp every 5 minutes.
 func (t *ShutdownTracker) Start() {
+	if t.db == nil {
+		return
+	}
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
@@ -78,6 +84,9 @@ func (t *ShutdownTracker) Start() {
 
 // Stop will stop the update loop and clear the current marker.
 func (t *ShutdownTracker) Stop() {
+	if t.db == nil {
+		return
+	}
 	// Stop update loop.
 	t.stopCh <- struct{}{}
 	// Clear last marker.

@@ -361,6 +361,12 @@ func (n *Node) openDataDir() error {
 	}
 	// Lock the instance directory to prevent concurrent use by another instance as well as
 	// accidental use of the instance directory as a database.
+	// RpcOnly skips the lock so a second process can share the same datadir read-only
+	// while a full node holds the lock (see also read-only chain DB + BlockChain.ReadOnlyMode).
+	if n.config.RpcOnly {
+		n.log.Info("RPC-only mode: not acquiring instance directory lock (shared datadir)")
+		return nil
+	}
 	n.dirLock = flock.New(filepath.Join(instdir, "LOCK"))
 
 	if locked, err := n.dirLock.TryLock(); err != nil {
